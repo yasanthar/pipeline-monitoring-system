@@ -1,0 +1,31 @@
+# Pipeline Monitoring System - Backend Dependencies
+
+# Web Framework
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+
+# WebSocket support
+websockets==12.0
+
+# Data & Models
+pydantic==2.5.3
+pydantic-settings==2.1.0
+numpy==1.26.3
+
+# Database (using SQLite via aiosqlite for async)
+aiosqlite==0.19.0
+
+# Configuration & Utilities
+python-dotenv==1.0.0
+python-json-logger==2.0.7
+
+# Async support
+asyncio-mqtt==0.16.1
+
+# CORS
+python-multipart==0.0.6
+
+# Development (optional)
+pytest==7.4.4
+pytest-asyncio==0.23.3
+httpx==0.26.0
