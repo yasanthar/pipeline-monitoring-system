@@ -289,7 +289,7 @@ class AlertService:
         self._callbacks.append(callback)
     
     async def _notify_callbacks(self, alert: Alert):
-        """Notify all registered callbacks"""
+        """Notify all registered callbacks including Telegram"""
         for callback in self._callbacks:
             try:
                 if asyncio.iscoroutinefunction(callback):
@@ -298,6 +298,13 @@ class AlertService:
                     callback(alert)
             except Exception as e:
                 logger.error(f"Error in alert callback: {e}")
+        
+        # Send Telegram notification
+        try:
+            from services.telegram_service import telegram_service
+            await telegram_service.send_alert(alert)
+        except Exception as e:
+            logger.error(f"Error sending Telegram notification: {e}")
     
     async def _escalation_monitoring_loop(self):
         """Background task to monitor and auto-escalate unacknowledged alerts"""

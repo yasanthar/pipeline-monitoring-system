@@ -18,7 +18,7 @@ from config.logging_config import configure_logging, get_logger
 
 # Models
 from models.sensor import Sensor, SensorReading, SensorType, SensorStatus, SensorSummary
-from models.alert import Alert, AlertCreate, AlertAcknowledge, AlertResolve, AlertSummary, AlertStatus, AlertSeverity, AlertType
+from models.alert import Alert, AlertCreate, AlertAcknowledge, AlertResolve, AlertSummary, AlertStatus, AlertSeverity, AlertType, OperatorAlertCreate
 from models.pipeline import PipelineHealthMetrics
 from models.agent_status import AgentStatusModel, MultiAgentStatus, AgentType
 
@@ -27,6 +27,8 @@ from services.sensor_service import sensor_service
 from services.alert_service import alert_service
 from services.websocket_manager import websocket_manager
 from services.data_simulator import data_simulator
+from services.telegram_service import telegram_service
+from services.map_service import map_service
 
 # Agents
 from agents.leak_detection_agent import LeakDetectionAgent
@@ -86,12 +88,17 @@ async def lifespan(app: FastAPI):
     await sensor_service.initialize_sensors()
     await alert_service.start()
     await websocket_manager.start()
+    await map_service.initialize()
     
     # Initialize and start agents
     await initialize_agents()
     
     # Start data simulator
     await data_simulator.start()
+    
+    # Initialize Telegram bot if enabled
+    if settings.TELEGRAM_BOT_ENABLED and settings.TELEGRAM_BOT_TOKEN:
+        await telegram_service.start(settings.TELEGRAM_BOT_TOKEN)
     
     logger.info("Application startup complete")
     
@@ -104,6 +111,10 @@ async def lifespan(app: FastAPI):
     await shutdown_agents()
     await alert_service.stop()
     await websocket_manager.stop()
+    
+    # Shutdown Telegram bot if enabled
+    if settings.TELEGRAM_BOT_ENABLED:
+        await telegram_service.stop()
     
     logger.info("Application shutdown complete")
 
@@ -299,6 +310,85 @@ async def resolve_alert(alert_id: str, resolve_data: AlertResolve):
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
     return alert
+
+
+@app.post("/api/alerts/operator")
+async def create_operator_alert(alert_data: OperatorAlertCreate):
+    """Create an operator-initiated alert from sensor selection"""
+    # Get sensor details
+    sensor = await sensor_service.get_sensor_by_id(alert_data.sensor_id)
+    if not sensor:
+        raise HTTPException(status_code=404, detail="Sensor not found")
+    
+    # Create alert
+    from models.alert import AlertCreate, AlertType
+    alert_create = AlertCreate(
+        type=AlertType.OPERATOR_ALERT,
+        severity=alert_data.severity,
+        title=alert_data.title,
+        description=alert_data.description,
+        sensor_id=alert_data.sensor_id,
+        location=alert_data.location or sensor.location,
+        latitude=sensor.latitude,
+        longitude=sensor.longitude,
+        kilometer_marker=sensor.kilometer_marker,
+        metadata={
+            "source": "operator",
+            "sensor_type": sensor.type.value,
+            "operator_initiated": True
+        }
+    )
+    
+    alert = await alert_service.create_alert(alert_create)
+    
+    # Send Telegram notification with operator alert formatting
+    await telegram_service.send_operator_alert(alert, sensor)
+    
+    return {
+        "status": "success",
+        "alert_id": alert.id,
+        "message": f"Operator alert created for sensor {sensor.name}",
+        "telegram_sent": True
+    }
+
+
+@app.post("/api/alerts/{alert_id}/clear")
+async def clear_alert(alert_id: str, notes: str = "Cleared by operator"):
+    """Clear/resolve an operator alert"""
+    alert = await alert_service.resolve_alert(
+        alert_id,
+        resolved_by="operator",
+        notes=notes
+    )
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    
+    # Notify via Telegram
+    await telegram_service.send_alert_cleared_notification(alert)
+    
+    return {
+        "status": "cleared",
+        "alert_id": alert_id,
+        "resolved_at": alert.resolved_at.isoformat() if alert.resolved_at else None
+    }
+
+
+@app.post("/api/alerts/{alert_id}/escalate")
+async def escalate_alert_manual(alert_id: str, notes: str = "Escalated by operator"):
+    """Manually escalate an alert"""
+    alert = await alert_service.escalate_alert(alert_id, escalated_by="operator")
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    
+    # Notify via Telegram
+    await telegram_service.send_alert_escalated_notification(alert)
+    
+    return {
+        "status": "escalated",
+        "alert_id": alert_id,
+        "new_severity": alert.severity.value,
+        "escalation_count": alert.escalation_count
+    }
 
 
 # ============================================================================
@@ -499,6 +589,121 @@ async def inject_simulation_event(event: dict):
     }
 
 
+# ============================================================================
+# Telegram Bot API Endpoints
+# ============================================================================
+
+@app.get("/api/telegram/status")
+async def get_telegram_status():
+    """Get Telegram bot status"""
+    return {
+        "enabled": settings.TELEGRAM_BOT_ENABLED,
+        "connected": telegram_service.enabled and telegram_service.bot is not None,
+        "subscribers_count": len(telegram_service.subscribed_users)
+    }
+
+
+@app.post("/api/telegram/test")
+async def send_test_telegram_message(user_id: int, message: str = "Test alert from Pipeline Monitoring System"):
+    """Send a test message via Telegram"""
+    if not telegram_service.bot:
+        raise HTTPException(status_code=503, detail="Telegram bot not initialized")
+    
+    try:
+        await telegram_service.bot.send_message(
+            chat_id=user_id,
+            text=f"🧪 *Test Message*\n\n{message}",
+            parse_mode='Markdown'
+        )
+        return {"status": "sent", "user_id": user_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/telegram/send")
+async def send_telegram_message_to_authorized_user(message: str):
+    """Send a message to the authorized Telegram user (7408580073)"""
+    success = await telegram_service.send_message_to_user(message)
+    if success:
+        return {
+            "status": "sent",
+            "user_id": telegram_service.authorized_user_id,
+            "message": message
+        }
+    else:
+        raise HTTPException(status_code=500, detail="Failed to send message")
+
+
+# ============================================================================
+# Map / Geographic API Endpoints
+# ============================================================================
+
+@app.get("/api/map/data")
+async def get_map_data():
+    """Get complete map data including segments, sensors, and alerts"""
+    return await map_service.get_map_data()
+
+
+@app.get("/api/map/segments/geojson")
+async def get_segments_geojson():
+    """Get all pipeline segments as GeoJSON"""
+    return await map_service.get_segments_geojson()
+
+
+@app.get("/api/map/sensors/geojson")
+async def get_sensors_geojson():
+    """Get all sensors as GeoJSON"""
+    return await map_service.get_sensors_geojson()
+
+
+@app.get("/api/map/segments/{segment_id}/geojson")
+async def get_segment_geojson(segment_id: str):
+    """Get a single segment as GeoJSON"""
+    segment = await map_service.get_segment_by_id(segment_id)
+    if not segment:
+        raise HTTPException(status_code=404, detail="Segment not found")
+    
+    return {
+        "type": "Feature",
+        "properties": {
+            "id": segment.id,
+            "name": segment.name,
+            "status": segment.status.value,
+            "length_km": segment.length_km,
+            "diameter_mm": segment.diameter_mm
+        },
+        "geometry": {
+            "type": "LineString",
+            "coordinates": [
+                [segment.start_longitude, segment.start_latitude],
+                [segment.end_longitude, segment.end_latitude]
+            ]
+        }
+    }
+
+
+@app.get("/api/map/coordinates")
+async def get_coordinates():
+    """Get sample pipeline coordinates"""
+    return {
+        "pipeline_name": "Colombo-Katunayake Pipeline",
+        "description": "Sample pipeline corridor in Sri Lanka",
+        "center": map_service.get_center_coordinates(),
+        "zoom": map_service.get_zoom_level(),
+        "bounds": map_service.get_bounds(),
+        "segments": [
+            {
+                "name": s.name,
+                "start": {"lat": s.start_latitude, "lng": s.start_longitude, "name": s.name.split(" - ")[1].split(" to ")[0] if " - " in s.name else "Start"},
+                "end": {"lat": s.end_latitude, "lng": s.end_longitude, "name": s.name.split(" to ")[1] if " to " in s.name else "End"},
+                "status": s.status.value,
+                "length_km": s.length_km
+            }
+            for s in map_service.segments
+        ]
+    }
+
+
 @app.get("/")
 async def root():
     """Root endpoint"""
@@ -507,7 +712,9 @@ async def root():
         "version": settings.APP_VERSION,
         "status": "running",
         "documentation": "/docs",
-        "websocket": "/ws"
+        "websocket": "/ws",
+        "telegram_enabled": settings.TELEGRAM_BOT_ENABLED,
+        "map_enabled": True
     }
 
 

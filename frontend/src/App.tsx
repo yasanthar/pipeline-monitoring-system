@@ -1,11 +1,13 @@
 import { Routes, Route } from 'react-router-dom';
 import { Dashboard } from '@/components/Dashboard';
 import { PipelineMap } from '@/components/PipelineMap';
+import { GoogleMapComponent } from '@/components/GoogleMap';
 import { MetricsPanel } from '@/components/MetricsPanel';
 import { AlertsPanel } from '@/components/AlertsPanel';
 import { AgentStatus } from '@/components/AgentStatus';
 import { SensorTable } from '@/components/SensorTable';
 import { DigitalTwinPanel } from '@/components/DigitalTwinPanel';
+import { TelegramSettings } from '@/components/TelegramSettings';
 import { useRealtimeData } from '@/hooks/useRealtimeData';
 
 function App() {
@@ -89,6 +91,22 @@ function App() {
         <Route 
           path="analytics" 
           element={<MetricsPanel metrics={metrics} expanded />} 
+        />
+        <Route 
+          path="map" 
+          element={
+            <div className="h-[calc(100vh-120px)]">
+              <GoogleMapComponent fullWidth />
+            </div>
+          } 
+        />
+        <Route 
+          path="settings" 
+          element={
+            <div className="max-w-2xl mx-auto">
+              <TelegramSettings />
+            </div>
+          } 
         />
       </Route>
     </Routes>

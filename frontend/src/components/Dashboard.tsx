@@ -13,7 +13,9 @@ import {
   Cpu,
   GitBranch,
   Settings,
-  User
+  User,
+  Map,
+  Bot
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import type { DashboardStats } from '@/types';
@@ -26,10 +28,12 @@ interface DashboardProps {
 const navItems = [
   { path: '/', label: 'Overview', icon: Activity },
   { path: '/pipelines', label: 'Pipelines', icon: GitBranch },
+  { path: '/map', label: 'Map View', icon: Map },
   { path: '/sensors', label: 'Sensors', icon: Cpu },
   { path: '/alerts', label: 'Alerts', icon: Bell },
   { path: '/digital-twin', label: 'Digital Twin', icon: Box },
   { path: '/analytics', label: 'Analytics', icon: BarChart3 },
+  { path: '/settings', label: 'Settings', icon: Bot },
 ];
 
 export function Dashboard({ stats }: DashboardProps) {

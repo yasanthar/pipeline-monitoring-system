@@ -49,6 +49,7 @@ class AlertType(str, Enum):
     PIPELINE_INTEGRITY = "pipeline_integrity"
     SENSOR_OFFLINE = "sensor_offline"
     COMMUNICATION_ERROR = "communication_error"
+    OPERATOR_ALERT = "operator_alert"
 
 
 class Alert(BaseModel):
@@ -109,6 +110,15 @@ class AlertCreate(BaseModel):
     threshold: Optional[float] = None
     unit: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class OperatorAlertCreate(BaseModel):
+    """Model for creating an operator-initiated alert"""
+    sensor_id: str
+    severity: AlertSeverity
+    title: str
+    description: str
+    location: Optional[str] = None
 
 
 class AlertAcknowledge(BaseModel):
